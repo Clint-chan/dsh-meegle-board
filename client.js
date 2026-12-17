@@ -261,16 +261,6 @@ window.__ModuleLoader__.load({
       return sessions.using(id, { source: 'controllerOperation' }, (ref) => fire(ref.binding.session))
     }
 
-    /** 切回对话面板，方便用户看 Agent 的实时回复。 */
-    function backToConversation() {
-      try {
-        const layout = window.__DSH_LAYOUT__
-        if (layout?.selectPanel) layout.selectPanel(null)
-      } catch {
-        /* 拿不到布局服务时让用户自己点「对话」 */
-      }
-    }
-
     /**
      * 对话状态：消息 + 正在执行。
      * 首选把话交给当前会话的 Agent（能力最全、进会话日志）；没有会话时回落到宿主 /api/chat。
@@ -446,7 +436,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function Transcript({ messages }) {
+    function Transcript({ messages, onOpenConversation }) {
       if (!messages.length) return null
       return h(
         'div',
@@ -459,7 +449,7 @@ window.__ModuleLoader__.load({
             m.sessionSent
               ? h(
                   'button',
-                  { className: 'mb-mini', onClick: () => backToConversation() },
+                  { className: 'mb-mini', onClick: () => onOpenConversation?.() },
                   '打开对话 ↗',
                 )
               : null,
@@ -480,6 +470,13 @@ window.__ModuleLoader__.load({
     function BoardPanel(props) {
       const board = useBoard()
       const chat = useChat(board, props?.sessions)
+      const openConversation = React.useCallback(() => {
+        try {
+          props?.layout?.selectPanel?.(null)
+        } catch {
+          /* 布局服务不可用时由用户自己切标签 */
+        }
+      }, [props?.layout])
       const stats = board.data?.stats
       const busy = board.status === 'loading' || board.status === 'refreshing'
       const loadingFirst = board.status === 'loading' && !board.data
@@ -518,7 +515,7 @@ window.__ModuleLoader__.load({
           board.data?.errors?.length
             ? h('div', { className: 'mb-err' }, `${L.partial}：${board.data.errors.map((e) => `${e.source} (${e.message})`).join('；')}`)
             : null,
-          h(Transcript, { messages: chat.messages }),
+          h(Transcript, { messages: chat.messages, onOpenConversation: openConversation }),
           h(
             'div',
             { className: 'mb-cols' },
@@ -555,6 +552,13 @@ window.__ModuleLoader__.load({
             return null
           }
         })()
+        const layout = (() => {
+          try {
+            return ctx.get?.('layout') ?? null
+          } catch {
+            return null
+          }
+        })()
         ctx.effect(() => {
           const style = document.createElement('style')
           style.dataset.plugin = 'dsh-meegle-board'
@@ -564,7 +568,7 @@ window.__ModuleLoader__.load({
         }, 'dsh-meegle-board: stylesheet')
 
         ctx.slots.inject('main', () =>
-          ctx.slots.register({ name: 'main', key: PANEL_ID }, (props) => h(BoardPanel, { ...props, sessions })),
+          ctx.slots.register({ name: 'main', key: PANEL_ID }, (props) => h(BoardPanel, { ...props, sessions, layout })),
         )
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 15, label: () => L.brand }, BoardIcon),
