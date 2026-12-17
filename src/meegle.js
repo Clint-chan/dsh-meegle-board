@@ -5,6 +5,15 @@ import path from 'node:path'
 const WIN = process.platform === 'win32'
 
 /**
+ * 宿主进程可能是 Electron 的 GUI 可执行文件（DeepSeek Harness.exe）。
+ * 直接 spawn 它而不加 ELECTRON_RUN_AS_NODE=1，Electron 会把传入的 .js 当成应用入口，
+ * 于是每次调用都会弹出一个黑窗口——这就是"每次刷新弹一大堆黑框/powershell 窗口"的原因。
+ */
+const ELECTRON = Boolean(process.versions.electron)
+const NODE_EXE = process.env.DSH_NODE_EXECUTABLE || process.execPath
+const LOOKS_LIKE_GUI_EXE = ELECTRON || /DeepSeek Harness\.exe$/i.test(NODE_EXE)
+
+/**
  * Windows 上 npm 全局安装产出的是 meegle.cmd，cmd 脚本无法直接 spawn，
  * 而经 cmd.exe 转义又会被 MQL 里的反引号/引号坑到，所以优先直接跑包里的 bin/meegle.js。
  */
@@ -15,7 +24,6 @@ function resolveWindowsEntry(cmd) {
   if (appdata) {
     candidates.push(path.join(appdata, 'npm', 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
   }
-  // 自定义 meegleCmd 是绝对路径时，按同级 node_modules 结构再找一遍
   if (path.isAbsolute(cmd)) {
     const root = path.dirname(path.dirname(cmd))
     candidates.push(path.join(root, 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
@@ -31,6 +39,13 @@ function quoteWin(arg) {
   return `"${value.replace(/"/g, '\\"')}"`
 }
 
+function childEnv() {
+  const env = { ...process.env, MEEGLE_NO_UPDATE_CHECK: '1' }
+  // 关键：让 GUI 可执行文件以 Node 模式无窗口运行
+  if (LOOKS_LIKE_GUI_EXE) env.ELECTRON_RUN_AS_NODE = '1'
+  return env
+}
+
 /**
  * 执行一次 meegle 命令。
  *
@@ -41,18 +56,21 @@ function quoteWin(arg) {
 export function runMeegle(args, options = {}) {
   const cmd = options.cmd || 'meegle'
   const timeoutMs = options.timeoutMs ?? 60_000
-  const env = { ...process.env, MEEGLE_NO_UPDATE_CHECK: '1' }
+  const env = childEnv()
 
   const entry = WIN ? resolveWindowsEntry(cmd) : null
+  const spawnOptions = {
+    env,
+    cwd: options.cwd,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }
+
   const child = entry
-    ? spawn(process.execPath, [entry, ...args], { env, cwd: options.cwd, windowsHide: true })
+    ? spawn(NODE_EXE, [entry, ...args], spawnOptions)
     : WIN
-      ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [cmd, ...args].map(quoteWin).join(' ')], {
-          env,
-          cwd: options.cwd,
-          windowsHide: true,
-        })
-      : spawn(cmd, args, { env, cwd: options.cwd, windowsHide: true })
+      ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [cmd, ...args].map(quoteWin).join(' ')], spawnOptions)
+      : spawn(cmd, args, spawnOptions)
 
   return new Promise((resolve, reject) => {
     let stdout = ''
