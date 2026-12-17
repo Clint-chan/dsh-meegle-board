@@ -544,9 +544,17 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions'],
+      // 只硬依赖 slots；sessions 可选（拿不到就回落到宿主 /api/chat），
+      // 避免某个 DSH 版本没有客户端 sessions 服务时整个面板激活失败。
+      inject: ['slots'],
       apply(ctx) {
-        const sessions = ctx.get('sessions')
+        const sessions = (() => {
+          try {
+            return ctx.get?.('sessions') ?? null
+          } catch {
+            return null
+          }
+        })()
         ctx.effect(() => {
           const style = document.createElement('style')
           style.dataset.plugin = 'dsh-meegle-board'
