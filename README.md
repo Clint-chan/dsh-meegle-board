@@ -25,6 +25,17 @@ DeepSeek Harness 插件：**飞书项目（Meegle）个人任务看板**。
 - 宿主机装好并登录 [Meegle CLI](https://github.com/larksuite/meegle-cli)
 - Node.js ≥ 20（宿主端用它跑 CLI）
 
+## 支持的平台
+
+| 平台 | 状态 | 说明 |
+|---|---|---|
+| Windows 10/11 | ✅ 已实测 | 优先用 PATH 里的 `node.exe` 跑包内 `bin/meegle.js`，绕开 `meegle.cmd` 的 shell 转义 |
+| macOS | 🟡 代码已适配，未实机验证 | `PATH` 分隔符用 `path.delimiter`；找 `node`（无扩展名）；自动探测 homebrew / 系统 / `~/.npm-global` 的全局包目录；`.app` 里的 Electron 仅作最后兜底 |
+| Linux | 🟡 同上 | 同 macOS 路径 |
+
+三种启动方式按优先级：**真 node 跑包内 JS** → **直接 exec npm shim**（POSIX）→ **`cmd.exe /c`**（Windows 最后兜底）。
+宿主机若是 Electron（`DeepSeek Harness.exe` / `.app`），会补 `ELECTRON_RUN_AS_NODE=1` 以无窗口方式运行。
+
 ## 安装
 
 ```bash

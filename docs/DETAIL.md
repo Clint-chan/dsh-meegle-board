@@ -55,6 +55,20 @@
 - **已验证**：三条 CLI 命令在 Linker 空间真实返回；聚合、排序、停滞计算有单元测试；HTTP 路由做 Host/Origin + 登录凭证校验。
 - **未验证**：面板在浏览器里的最终视觉效果（需要安装后在页面里看），以及不同主题下的配色细节。
 
+## 跨平台
+
+命令行调用按平台分支处理，三种方式依次降级：
+
+1. **用真正的 node 跑包内 `bin/meegle.js`**（首选）——Windows 上取 PATH 里的 `node.exe`，macOS/Linux 取 `node`，都在找不到时才用 Electron 可执行文件（并补 `ELECTRON_RUN_AS_NODE=1`）。
+2. **直接 exec npm shim**（仅 POSIX）——shim 自带 shebang，可执行。
+3. **`cmd.exe /d /s /c`**（仅 Windows 兜底）。
+
+平台差异点都收敛在 `src/meegle.js`：`PATH` 用 `path.delimiter` 切分、可执行文件名带不带 `.exe`、npm 全局包前缀（`%APPDATA%\npm` vs `/opt/homebrew`、`/usr/local`、`~/.npm-global`）。
+
+诊断日志位置随系统：Windows 是 `%TEMP%\dsh-meegle-board.log`，macOS/Linux 是 `$TMPDIR` 下的同名文件（`os.tmpdir()`）。
+
+> **验证状态**：Windows 11 已实测；macOS / Linux 代码已适配但没有实机验证。
+
 ## 安全说明
 
 - 不保存任何 token：鉴权完全走已登录的 Meegle CLI，插件只读它的 JSON 输出。

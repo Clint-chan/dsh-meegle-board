@@ -1,23 +1,27 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { debug } from './debug.js'
 
 const WIN = process.platform === 'win32'
+const NODE_NAME = WIN ? 'node.exe' : 'node'
 
-/** 宿主进程可能自带 Electron 相关环境，这里显式探测以免误判。 */
+/** 宿主进程可能是 Electron，这里显式探测以免误判。 */
 const ELECTRON = Boolean(process.versions.electron)
 
 function pathDirs() {
-  return (process.env.PATH || process.env.Path || '')
-    .split(';')
+  const raw = process.env.PATH || process.env.Path || ''
+  return raw
+    .split(path.delimiter)
     .map((dir) => dir.trim())
     .filter(Boolean)
 }
 
 /**
- * 优先用真正的 node.exe：Electron 的 GUI 可执行文件即使加了 ELECTRON_RUN_AS_NODE=1，
- * 在部分 Windows 组合下仍可能闪一下窗口。真 node 不会有这个问题。
+ * 找 Node 可执行文件。
+ * 优先真正的 node（Windows 的 node.exe / macOS·Linux 的 node），
+ * 只有在找不到时才用 Electron 可执行文件 + ELECTRON_RUN_AS_NODE=1。
  */
 function resolveNodeExe() {
   const seen = new Set()
@@ -30,49 +34,104 @@ function resolveNodeExe() {
     candidates.push(candidate)
   }
 
-  for (const dir of pathDirs()) push(path.join(dir, 'node.exe'))
-  push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'))
+  for (const dir of pathDirs()) push(path.join(dir, NODE_NAME))
+  if (WIN) {
+    push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'))
+  } else {
+    push('/opt/homebrew/bin/node')
+    push('/usr/local/bin/node')
+    push('/usr/bin/node')
+  }
   push(process.env.DSH_NODE_EXECUTABLE)
   push(process.execPath)
 
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue
-    const isGui = /DeepSeek Harness\.exe$/i.test(candidate)
+    const isGui = /DeepSeek Harness(\.exe)?$/i.test(candidate)
     if (!isGui) return { exe: candidate, asNode: false }
-    // 只剩 GUI 可执行文件时才用它，并强制 Node 模式
     return { exe: candidate, asNode: true }
   }
-  return { exe: process.execPath, asNode: ELECTRON || /DeepSeek Harness\.exe$/i.test(process.execPath) }
+  return { exe: process.execPath, asNode: ELECTRON || /DeepSeek Harness(\.exe)?$/i.test(process.execPath) }
 }
 
 const NODE = resolveNodeExe()
 
 /**
- * Windows 上 npm 全局安装产出的是 meegle.cmd，cmd 脚本无法直接 spawn，
- * 而经 cmd.exe 转义又会被 MQL 里的反引号/引号坑到，所以直接跑包里的 bin/meegle.js。
+ * npm 全局包的 bin/meegle.js 位置候选。
+ * Windows 上是 meegle.cmd 转发到它；macOS/Linux 上 shim 是带 shebang 的脚本。
  */
-function resolveWindowsEntry(cmd) {
-  if (/\.(mjs|cjs|js)$/i.test(cmd) && existsSync(cmd)) return cmd
-
+function globalBinCandidates() {
   const candidates = []
   const appdata = process.env.APPDATA
-  if (appdata) {
+  if (WIN && appdata) {
     candidates.push(path.join(appdata, 'npm', 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
   }
-  // 从 PATH 里的 meegle.cmd 反推包位置，避免 APPDATA 缺失时退化成 cmd.exe
+  // 从 PATH 里的 npm shim 反推
   for (const dir of pathDirs()) {
-    if (existsSync(path.join(dir, 'meegle.cmd'))) {
+    if (existsSync(path.join(dir, WIN ? 'meegle.cmd' : 'meegle'))) {
       candidates.push(path.join(dir, 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
+      candidates.push(path.join(dir, '..', 'lib', 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
     }
   }
-  if (path.isAbsolute(cmd)) {
-    const root = path.dirname(path.dirname(cmd))
-    candidates.push(path.join(root, 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
+  // 常见 npm 全局前缀（macOS homebrew / 系统 / 用户级）
+  const prefixes = WIN
+    ? []
+    : [
+        '/opt/homebrew/lib/node_modules',
+        '/usr/local/lib/node_modules',
+        '/usr/lib/node_modules',
+        path.join(os.homedir(), '.npm-global', 'lib', 'node_modules'),
+        path.join(os.homedir(), '.local', 'lib', 'node_modules'),
+      ]
+  for (const prefix of prefixes) {
+    candidates.push(path.join(prefix, '@lark-project', 'meegle', 'bin', 'meegle.js'))
   }
-  return candidates.find((candidate) => existsSync(candidate)) ?? null
+  // 当前 node 所在的 nvm / 发行版布局
+  const nodeRoot = path.resolve(path.dirname(NODE.exe), '..', 'lib', 'node_modules')
+  candidates.push(path.join(nodeRoot, '@lark-project', 'meegle', 'bin', 'meegle.js'))
+
+  return candidates
 }
 
-/** 兜底：经 cmd.exe 执行（参数含空格/引号时加引号）。 */
+/**
+ * 解析出怎么启动 meegle：
+ * - { mode: 'node', file }  → 用 Node 跑包内 bin/meegle.js（跨平台首选，绕开 shell 转义）
+ * - { mode: 'exec', file }  → macOS/Linux 上直接执行带 shebang 的 shim
+ * - null                    → 交给调用方兜底
+ */
+function resolveMeegle(cmd) {
+  if (/\.(mjs|cjs|js)$/i.test(cmd)) {
+    return existsSync(cmd) ? { mode: 'node', file: cmd } : null
+  }
+
+  const direct = []
+  if (path.isAbsolute(cmd)) {
+    direct.push(cmd)
+  } else {
+    for (const dir of pathDirs()) direct.push(path.join(dir, WIN ? `${cmd}.cmd` : cmd))
+  }
+  // macOS/Linux 上 shim 自带 shebang，可直接 exec（比再套一层 node 更贴近 npm 行为）
+  if (!WIN) {
+    for (const candidate of direct) {
+      if (existsSync(candidate)) {
+        // 同时尝试包内 JS 入口：node 跑比 exec shim 更可控
+        const js = globalBinCandidates().find((entry) => existsSync(entry))
+        if (js) return { mode: 'node', file: js }
+        return { mode: 'exec', file: candidate }
+      }
+    }
+  }
+
+  const js = globalBinCandidates().find((entry) => existsSync(entry))
+  if (js) return { mode: 'node', file: js }
+
+  if (WIN) {
+    for (const candidate of direct) if (existsSync(candidate)) return { mode: 'exec', file: candidate }
+  }
+  return null
+}
+
+/** 兜底：类似 shell 的命令行拼接，仅在完全解析失败时使用。 */
 function quoteWin(arg) {
   const value = String(arg)
   if (value === '') return '""'
@@ -92,7 +151,10 @@ function childEnv() {
   return env
 }
 
-debug(`[v4] module loaded platform=${process.platform} electron=${ELECTRON} node=${NODE.exe} asNode=${NODE.asNode}`)
+debug(
+  `[v5] module loaded platform=${process.platform} electron=${ELECTRON} ` +
+    `node=${NODE.exe} asNode=${NODE.asNode} tmp=${os.tmpdir()}`,
+)
 
 /**
  * 执行一次 meegle 命令。
@@ -105,8 +167,8 @@ export function runMeegle(args, options = {}) {
   const cmd = options.cmd || 'meegle'
   const timeoutMs = options.timeoutMs ?? 60_000
   const env = childEnv()
+  const resolved = resolveMeegle(cmd)
 
-  const entry = WIN ? resolveWindowsEntry(cmd) : null
   const spawnOptions = {
     env,
     cwd: options.cwd,
@@ -114,17 +176,19 @@ export function runMeegle(args, options = {}) {
     stdio: ['ignore', 'pipe', 'pipe'],
   }
 
-  const branch = entry ? 'node-entry' : WIN ? 'cmd-shim' : 'direct'
+  const branch = resolved ? `${resolved.mode}-${WIN ? 'win' : 'posix'}` : 'shell-fallback'
   const startedAt = Date.now()
-  const child = entry
-    ? spawn(NODE.exe, [entry, ...args], spawnOptions)
+  const child = resolved
+    ? resolved.mode === 'node'
+      ? spawn(NODE.exe, [resolved.file, ...args], spawnOptions)
+      : spawn(resolved.file, args, spawnOptions)
     : WIN
       ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [cmd, ...args].map(quoteWin).join(' ')], spawnOptions)
       : spawn(cmd, args, spawnOptions)
 
   debug(
-    `spawn branch=${branch} exe=${entry ? NODE.exe : cmd} asNode=${NODE.asNode ? 1 : 0} ` +
-      `entry=${entry ?? '-'} argv=${args.slice(0, 2).join(' ')}`,
+    `spawn branch=${branch} exe=${resolved ? (resolved.mode === 'node' ? NODE.exe : resolved.file) : cmd} ` +
+      `file=${resolved?.file ?? '-'} asNode=${NODE.asNode ? 1 : 0} argv=${args.slice(0, 2).join(' ')}`,
   )
 
   return new Promise((resolve, reject) => {
