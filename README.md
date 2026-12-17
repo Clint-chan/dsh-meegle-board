@@ -1,0 +1,87 @@
+# dsh-meegle-board
+
+DeepSeek Harness 插件：**飞书项目（Meegle）个人任务看板**。
+
+把「我的待办 / 未完成需求 / 未完成缺陷」汇总到左侧栏的一个面板里，标注优先级与停滞天数，点一下直达详情页 —— 不用再翻飞书项目后台。
+
+> 参考了 [`woniuniuniu/dsh-media-desk`](https://github.com/woniuniuniu/dsh-media-desk) 的插件结构：宿主端挂 `webServer` 前缀路由、客户端注册 `sidebar.panellist` + `main` 面板、样式全走主题 token。
+
+## 效果
+
+```
+左侧栏图标「飞书项目」 → 主面板
+┌──────────────────────────────────────────────┐
+│ 飞书项目 · 我的看板   [Linker]   更新于 11:20  [刷新] │
+│ [待办 3] [未完成缺陷 29] [未完成需求 5] [停滞≥7天 7]    │
+├────────────┬────────────┬────────────┐
+│ 我的待办    │ 未完成缺陷  │ 未完成需求  │
+│ …          │ [P1] 定时…  │ [P0] 策略…  │
+└────────────┴────────────┴────────────┘
+```
+
+## 依赖
+
+- DeepSeek Harness（Desktop / Web 均可，需要插件系统）
+- 宿主机装好并登录 [Meegle CLI](https://github.com/larksuite/meegle-cli)
+- Node.js ≥ 20（宿主端用它跑 CLI）
+
+## 安装
+
+```bash
+# 1. 装并登录 Meegle CLI
+npx -y @lark-project/meegle@latest install --host project.feishu.cn
+meegle auth status        # 确认 authenticated: true
+```
+
+```bash
+# 2. 装插件（二选一）
+#    a) 插件 → 添加本地插件 → 选这个目录
+#    b) 交给 agent：plugin_manager install_bundle，target = 本目录绝对路径
+```
+
+**3.** 左侧栏出现看板图标，点开即可。
+
+## 配置
+
+`cordis.patch.yml` 里的 `config`：
+
+```yaml
+- insert:
+    - id: meegle-board
+      name: 'dsh-meegle-board'
+      config:
+        meegleCmd: meegle                        # CLI 命令或绝对路径
+        projectKey: 6a97cc04080cf7d1425d19f4     # 空间 key
+        projectName: Linker
+        host: project.feishu.cn
+        cacheTtlSec: 120
+        staleDays: 7
+```
+
+## 数据来源
+
+| 区块 | 命令 |
+|---|---|
+| 待办 | `meegle mywork todo --action todo --page-num 1` |
+| 缺陷 | `workitem query` + MQL：`current_status_operator = current_login_user()` |
+| 需求 | `workitem query` + MQL：`all_participate_persons()` 含当前用户 |
+
+只读，不写任何工作项；鉴权沿用已登录的 CLI，插件本身不存 token。
+
+## 设计要点
+
+- **宿主端** `index.js`：`ctx.webServer.register({ kind: 'prefix', path: '/meegle-board' })`；每个请求先过 `connection.requestRejection()` 鉴权；带 TTL 缓存与并发合并。
+- **客户端** `client.js`：`window.__ModuleLoader__.load` 注册 `main`（key = `meegle-board`）与 `sidebar.panellist`（同 id），纯 `React.createElement`，无构建步骤。
+- **主题**：颜色全部用 `--dsw-alias-*` token，自动跟随明暗主题。
+- **容错**：三个数据源独立 try/catch，单源失败不影响整块看板。
+
+## 开发
+
+```bash
+node --test test/*.test.js   # 聚合逻辑单测
+node --check index.js        # 语法检查
+```
+
+## License
+
+MIT © Clint-chan

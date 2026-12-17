@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "title": "Feishu Project board",
+    "description": "Collects my to-dos, open requirements and open bugs from Feishu Project (Meegle) into one personal board, with priority and idle days, linking straight to each item.",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": {
+    "title": "Feishu Project",
+    "description": "Personal task board"
+  }
+}

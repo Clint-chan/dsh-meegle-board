@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "title": "飞书项目看板",
+    "description": "把飞书项目（Meegle）里我的待办、未完成需求与未完成缺陷汇总成一块个人看板，标注优先级与停滞天数，点击直达详情。",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": {
+    "title": "飞书项目",
+    "description": "个人任务看板"
+  }
+}

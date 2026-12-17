@@ -1,0 +1,10 @@
+- insert:
+    - id: meegle-board
+      name: 'dsh-meegle-board'
+      config:
+        meegleCmd: meegle
+        projectKey: 6a97cc04080cf7d1425d19f4
+        projectName: Linker
+        host: project.feishu.cn
+        cacheTtlSec: 120
+        staleDays: 7
