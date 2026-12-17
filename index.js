@@ -3,28 +3,17 @@ import { collectBoard } from './src/board.js'
 /** Cordis 插件名，需与 cordis.patch.yml 里的 id 对应。 */
 export const name = 'meegle-board'
 
-/** webServer 用于挂路由，connection 用于逐请求鉴权；缺一个都会在激活时报错。 */
-export const inject = ['webServer', 'connection']
+/** webServer 用于挂路由；鉴权交给路由的 auth 规则，不自己判断凭证。 */
+export const inject = ['webServer']
 
-/** 前缀路由挂在 /meegle-board 下，客户端用相对路径 fetch。 */
+/** 前缀路由挂在 /meegle-board 下，客户端用绝对路径 fetch。 */
 const ROUTE_PREFIX = '/meegle-board'
 
 function sendJson(res, status, body) {
-  const text = JSON.stringify(body)
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
   res.setHeader('cache-control', 'no-store')
-  res.end(text)
-}
-
-/**
- * Web 服务不会替插件路由鉴权，每个请求都要自己走一遍 Host/Origin 与登录凭证检查。
- * 拿不到鉴权服务时一律拒绝。
- */
-function requestRejection(ctx, req) {
-  const connection = ctx.get('connection')
-  if (typeof connection?.requestRejection !== 'function') return 403
-  return connection.requestRejection({ headers: req.headers })
+  res.end(JSON.stringify(body))
 }
 
 export function apply(ctx, config = {}) {
@@ -57,11 +46,12 @@ export function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'prefix',
         path: ROUTE_PREFIX,
-        handler: async (req, res) => {
+        // 交给框架做 Host/Origin + 凭证校验：请求通过时 handler 第三个参数就是 peer。
+        auth: 'required',
+        handler: async (req, res, peer) => {
           try {
-            const rejection = requestRejection(ctx, req)
-            if (rejection) {
-              sendJson(res, rejection, { error: 'unauthorized' })
+            if (!peer) {
+              sendJson(res, 401, { error: 'unauthorized' })
               return
             }
             const url = new URL(req.url ?? '/', 'http://localhost')
@@ -71,12 +61,11 @@ export function apply(ctx, config = {}) {
               return
             }
             if (url.pathname === `${ROUTE_PREFIX}/api/health`) {
-              const connection = ctx.get('connection')
               sendJson(res, 200, {
                 ok: true,
                 cachedAt: cache.at ? new Date(cache.at).toISOString() : null,
                 lastError: cache.lastError,
-                hasConnection: typeof connection?.requestRejection === 'function',
+                principal: peer?.principal?.kind ?? null,
               })
               return
             }
