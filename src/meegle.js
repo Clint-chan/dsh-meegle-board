@@ -1,28 +1,69 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
+import { debug } from './debug.js'
 
 const WIN = process.platform === 'win32'
 
-/**
- * 宿主进程可能是 Electron 的 GUI 可执行文件（DeepSeek Harness.exe）。
- * 直接 spawn 它而不加 ELECTRON_RUN_AS_NODE=1，Electron 会把传入的 .js 当成应用入口，
- * 于是每次调用都会弹出一个黑窗口——这就是"每次刷新弹一大堆黑框/powershell 窗口"的原因。
- */
+/** 宿主进程可能自带 Electron 相关环境，这里显式探测以免误判。 */
 const ELECTRON = Boolean(process.versions.electron)
-const NODE_EXE = process.env.DSH_NODE_EXECUTABLE || process.execPath
-const LOOKS_LIKE_GUI_EXE = ELECTRON || /DeepSeek Harness\.exe$/i.test(NODE_EXE)
+
+function pathDirs() {
+  return (process.env.PATH || process.env.Path || '')
+    .split(';')
+    .map((dir) => dir.trim())
+    .filter(Boolean)
+}
+
+/**
+ * 优先用真正的 node.exe：Electron 的 GUI 可执行文件即使加了 ELECTRON_RUN_AS_NODE=1，
+ * 在部分 Windows 组合下仍可能闪一下窗口。真 node 不会有这个问题。
+ */
+function resolveNodeExe() {
+  const seen = new Set()
+  const candidates = []
+  const push = (candidate) => {
+    if (!candidate) return
+    const key = candidate.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    candidates.push(candidate)
+  }
+
+  for (const dir of pathDirs()) push(path.join(dir, 'node.exe'))
+  push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'))
+  push(process.env.DSH_NODE_EXECUTABLE)
+  push(process.execPath)
+
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue
+    const isGui = /DeepSeek Harness\.exe$/i.test(candidate)
+    if (!isGui) return { exe: candidate, asNode: false }
+    // 只剩 GUI 可执行文件时才用它，并强制 Node 模式
+    return { exe: candidate, asNode: true }
+  }
+  return { exe: process.execPath, asNode: ELECTRON || /DeepSeek Harness\.exe$/i.test(process.execPath) }
+}
+
+const NODE = resolveNodeExe()
 
 /**
  * Windows 上 npm 全局安装产出的是 meegle.cmd，cmd 脚本无法直接 spawn，
- * 而经 cmd.exe 转义又会被 MQL 里的反引号/引号坑到，所以优先直接跑包里的 bin/meegle.js。
+ * 而经 cmd.exe 转义又会被 MQL 里的反引号/引号坑到，所以直接跑包里的 bin/meegle.js。
  */
 function resolveWindowsEntry(cmd) {
   if (/\.(mjs|cjs|js)$/i.test(cmd) && existsSync(cmd)) return cmd
+
   const candidates = []
   const appdata = process.env.APPDATA
   if (appdata) {
     candidates.push(path.join(appdata, 'npm', 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
+  }
+  // 从 PATH 里的 meegle.cmd 反推包位置，避免 APPDATA 缺失时退化成 cmd.exe
+  for (const dir of pathDirs()) {
+    if (existsSync(path.join(dir, 'meegle.cmd'))) {
+      candidates.push(path.join(dir, 'node_modules', '@lark-project', 'meegle', 'bin', 'meegle.js'))
+    }
   }
   if (path.isAbsolute(cmd)) {
     const root = path.dirname(path.dirname(cmd))
@@ -40,11 +81,18 @@ function quoteWin(arg) {
 }
 
 function childEnv() {
-  const env = { ...process.env, MEEGLE_NO_UPDATE_CHECK: '1' }
-  // 关键：让 GUI 可执行文件以 Node 模式无窗口运行
-  if (LOOKS_LIKE_GUI_EXE) env.ELECTRON_RUN_AS_NODE = '1'
+  const env = {
+    ...process.env,
+    // 更新检查与遥测都会起后台进程，关掉避免任何窗口或后台残留
+    MEEGLE_NO_UPDATE_CHECK: '1',
+    MEEGLE_TELEMETRY: 'disabled',
+    MEEGLE_AI_HANDOFF: 'disabled',
+  }
+  if (NODE.asNode) env.ELECTRON_RUN_AS_NODE = '1'
   return env
 }
+
+debug(`[v4] module loaded platform=${process.platform} electron=${ELECTRON} node=${NODE.exe} asNode=${NODE.asNode}`)
 
 /**
  * 执行一次 meegle 命令。
@@ -66,11 +114,18 @@ export function runMeegle(args, options = {}) {
     stdio: ['ignore', 'pipe', 'pipe'],
   }
 
+  const branch = entry ? 'node-entry' : WIN ? 'cmd-shim' : 'direct'
+  const startedAt = Date.now()
   const child = entry
-    ? spawn(NODE_EXE, [entry, ...args], spawnOptions)
+    ? spawn(NODE.exe, [entry, ...args], spawnOptions)
     : WIN
       ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [cmd, ...args].map(quoteWin).join(' ')], spawnOptions)
       : spawn(cmd, args, spawnOptions)
+
+  debug(
+    `spawn branch=${branch} exe=${entry ? NODE.exe : cmd} asNode=${NODE.asNode ? 1 : 0} ` +
+      `entry=${entry ?? '-'} argv=${args.slice(0, 2).join(' ')}`,
+  )
 
   return new Promise((resolve, reject) => {
     let stdout = ''
@@ -84,6 +139,7 @@ export function runMeegle(args, options = {}) {
       } catch {
         /* 进程可能已退出 */
       }
+      debug(`timeout branch=${branch} ms=${Date.now() - startedAt}`)
       reject(new Error(`meegle ${args[0] ?? ''} 超时（${timeoutMs}ms）`))
     }, timeoutMs)
 
@@ -99,12 +155,14 @@ export function runMeegle(args, options = {}) {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      debug(`error branch=${branch} ${err.message}`)
       reject(new Error(`无法执行 ${cmd}：${err.message}`))
     })
     child.on('close', (code) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      debug(`close branch=${branch} code=${code ?? 0} ms=${Date.now() - startedAt}`)
       resolve({ code: code ?? 0, stdout, stderr })
     })
   })
