@@ -6,7 +6,8 @@ window.__ModuleLoader__.load({
 
     /** 主面板 key 与左侧图标 id 必须一致，sidebar 按 id 找同名 main 面板。 */
     const PANEL_ID = 'meegle-board'
-    const ENDPOINT = 'meegle-board/api/board'
+    /** 绝对路径，避免页面路由深一层时相对解析到 /session/... 上。 */
+    const ENDPOINT = '/meegle-board/api/board'
     const REFRESH_MS = 5 * 60 * 1000
 
     const zh = (document.documentElement.lang || 'zh').toLowerCase().startsWith('zh')

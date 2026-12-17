@@ -3,6 +3,9 @@ import { collectBoard } from './src/board.js'
 /** Cordis 插件名，需与 cordis.patch.yml 里的 id 对应。 */
 export const name = 'meegle-board'
 
+/** webServer 用于挂路由，connection 用于逐请求鉴权；缺一个都会在激活时报错。 */
+export const inject = ['webServer', 'connection']
+
 /** 前缀路由挂在 /meegle-board 下，客户端用相对路径 fetch。 */
 const ROUTE_PREFIX = '/meegle-board'
 

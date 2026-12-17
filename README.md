@@ -70,8 +70,9 @@ meegle auth status        # 确认 authenticated: true
 
 ## 设计要点
 
-- **宿主端** `index.js`：`ctx.webServer.register({ kind: 'prefix', path: '/meegle-board' })`；每个请求先过 `connection.requestRejection()` 鉴权；带 TTL 缓存与并发合并。
-- **客户端** `client.js`：`window.__ModuleLoader__.load` 注册 `main`（key = `meegle-board`）与 `sidebar.panellist`（同 id），纯 `React.createElement`，无构建步骤。
+- **宿主端** `index.js`：`inject: ['webServer', 'connection']`（缺一个激活就会报 `cannot get property "webServer" without inject`），路由挂在 `ctx.webServer.register({ kind: 'prefix', path: '/meegle-board' })`；每个请求先过 `connection.requestRejection()` 鉴权；带 TTL 缓存与并发合并。
+- **Windows 兼容**：npm 全局装出来的是 `meegle.cmd`，直接 spawn 不了，经 `cmd.exe` 转义又会被 MQL 里的反引号/引号坑到。所以宿主端优先定位 `%APPDATA%\npm\node_modules\@lark-project\meegle\bin\meegle.js` 并用 `node` 直接执行，仅在找不到时才退回 `cmd.exe /c`。
+- **客户端** `client.js`：`window.__ModuleLoader__.load` 注册 `main`（key = `meegle-board`）与 `sidebar.panellist`（同 id），纯 `React.createElement`，无构建步骤；接口用绝对路径 `/meegle-board/api/board`，避免页面路由深一层时相对解析错位。
 - **主题**：颜色全部用 `--dsw-alias-*` token，自动跟随明暗主题。
 - **容错**：三个数据源独立 try/catch，单源失败不影响整块看板。
 
