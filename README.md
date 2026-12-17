@@ -81,7 +81,8 @@ meegle auth status        # 确认 authenticated: true
 
 ## 设计要点
 
-- **宿主端** `index.js`：`inject: ['webServer', 'connection']`（缺一个激活就会报 `cannot get property "webServer" without inject`），路由挂在 `ctx.webServer.register({ kind: 'prefix', path: '/meegle-board' })`；每个请求先过 `connection.requestRejection()` 鉴权；带 TTL 缓存与并发合并。
+- **宿主端** `index.js`：`inject: ['webServer']`，路由挂在 `ctx.webServer.register({ kind: 'prefix', path: '/meegle-board', auth: 'required' })`；鉴权交给框架的 `auth` 规则（`0.3.0-rc.1` 的 `connection` 没有 `requestRejection`），通过后 handler 直接拿到 `peer`。带 TTL 缓存与并发合并。
+- **对话**：面板底部是玻璃输入坞。优先把文本送进**当前会话的 Agent**（`ctx.sessions` → `session.prompt([{type:'text',text}], 'queue')`，与主输入框同一条路径），Agent 用它的 Meegle 工具真正去补文档、点流程；没有打开会话时回落到宿主 `/api/chat`（`llm` 服务 + 受限动作集）。
 - **Windows 兼容**：npm 全局装出来的是 `meegle.cmd`，直接 spawn 不了，经 `cmd.exe` 转义又会被 MQL 里的反引号/引号坑到。所以宿主端优先定位 `%APPDATA%\npm\node_modules\@lark-project\meegle\bin\meegle.js` 并用**真正的 `node.exe`** 直接执行（PATH → `Program Files\nodejs` → 最后才退回 Electron 可执行文件 + `ELECTRON_RUN_AS_NODE=1`），仅在都找不到时才退回 `cmd.exe /c`。
 - **客户端** `client.js`：`window.__ModuleLoader__.load` 注册 `main`（key = `meegle-board`）与 `sidebar.panellist`（同 id），纯 `React.createElement`，无构建步骤；接口用绝对路径 `/meegle-board/api/board`，避免页面路由深一层时相对解析错位。
 - **主题**：颜色全部用 `--dsw-alias-*` token，自动跟随明暗主题。
