@@ -71,7 +71,7 @@ meegle auth status        # 确认 authenticated: true
 ## 设计要点
 
 - **宿主端** `index.js`：`inject: ['webServer', 'connection']`（缺一个激活就会报 `cannot get property "webServer" without inject`），路由挂在 `ctx.webServer.register({ kind: 'prefix', path: '/meegle-board' })`；每个请求先过 `connection.requestRejection()` 鉴权；带 TTL 缓存与并发合并。
-- **Windows 兼容**：npm 全局装出来的是 `meegle.cmd`，直接 spawn 不了，经 `cmd.exe` 转义又会被 MQL 里的反引号/引号坑到。所以宿主端优先定位 `%APPDATA%\npm\node_modules\@lark-project\meegle\bin\meegle.js` 并用 `node` 直接执行，仅在找不到时才退回 `cmd.exe /c`。
+- **Windows 兼容**：npm 全局装出来的是 `meegle.cmd`，直接 spawn 不了，经 `cmd.exe` 转义又会被 MQL 里的反引号/引号坑到。所以宿主端优先定位 `%APPDATA%\npm\node_modules\@lark-project\meegle\bin\meegle.js` 并用**真正的 `node.exe`** 直接执行（PATH → `Program Files\nodejs` → 最后才退回 Electron 可执行文件 + `ELECTRON_RUN_AS_NODE=1`），仅在都找不到时才退回 `cmd.exe /c`。
 - **客户端** `client.js`：`window.__ModuleLoader__.load` 注册 `main`（key = `meegle-board`）与 `sidebar.panellist`（同 id），纯 `React.createElement`，无构建步骤；接口用绝对路径 `/meegle-board/api/board`，避免页面路由深一层时相对解析错位。
 - **主题**：颜色全部用 `--dsw-alias-*` token，自动跟随明暗主题。
 - **容错**：三个数据源独立 try/catch，单源失败不影响整块看板。
@@ -81,7 +81,22 @@ meegle auth status        # 确认 authenticated: true
 ```bash
 node --test test/*.test.js   # 聚合逻辑单测
 node --check index.js        # 语法检查
+node scripts/smoke.mjs       # 连真实空间跑一遍聚合
 ```
+
+## 排查：每次刷新弹黑窗口
+
+宿主插件里如果用 `process.execPath` 跑 CLI，而宿主本身是 Electron（`DeepSeek Harness.exe`），Electron 会把传入的 `.js` 当成应用入口，**每次调用都会弹出一个黑窗口**——一次刷新要跑三条命令，所以是连着弹三个。
+
+已修复，判定顺序是：
+
+1. PATH / `Program Files\nodejs` 下真正的 `node.exe`（首选，绝不弹窗）
+2. 只有在找不到真 node 时，才用 Electron 可执行文件 + `ELECTRON_RUN_AS_NODE=1` + `windowsHide: true`
+3. 再不行才退回 `cmd.exe /c`
+
+同时子进程环境关闭了 `MEEGLE_TELEMETRY`、`MEEGLE_AI_HANDOFF` 与更新检查，避免 CLI 起 detached 后台进程。
+
+诊断日志写在 `%TEMP%\dsh-meegle-board.log`（每次 spawn 记录分支、可执行文件、参数、耗时，超过 512KB 自动重写），排查时先看它。
 
 ## License
 
